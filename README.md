@@ -145,6 +145,5 @@ Only the figures below are used, each labelled in the UI:
 
 ## Status
 
-Built and tested locally (see `TEST_RESULTS.md`); publication to the repo
-and GitHub Pages URLs above is handled and verified separately by the
-factory parent run.
+Published and verified: public repo + live GitHub Pages site (HTTP 200,
+title checked) — see `TEST_RESULTS.md` for the real test counts.
