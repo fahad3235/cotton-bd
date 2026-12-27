@@ -1,0 +1,72 @@
+import { spawn } from "node:child_process"; import fs from "node:fs"; import os from "node:os"; import path from "node:path";
+const shell = fs.readdirSync(path.join(os.homedir(), ".cache/ms-playwright")).find((d) => d.startsWith("chromium_headless_shell"));
+const bin = path.join(os.homedir(), ".cache/ms-playwright", shell, "chrome-linux", "headless_shell");
+const url = "file://" + path.resolve("index.html"); let pass = 0, fail = 0;
+const check = (n, ok) => { ok ? pass++ : fail++; console.log(ok ? "ok" : "FAIL", n); };
+for (const width of [1280, 390]) {
+  const port = width === 1280 ? 9995 : 9996;
+  const chrome = spawn(bin, ["--headless", "--no-sandbox", "--disable-gpu", `--remote-debugging-port=${port}`, "about:blank"], { stdio: "ignore" });
+  try {
+    let targets; for (let i = 0; i < 50; i++) { try { targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json(); break; } catch { await new Promise((r) => setTimeout(r, 200)); } }
+    const ws = new WebSocket(targets[0].webSocketDebuggerUrl); await new Promise((r) => ws.onopen = r);
+    let id = 0; const pending = new Map(), errors = [], net = [];
+    ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
+      if (m.method === "Runtime.exceptionThrown") errors.push(m.params.exceptionDetails.text);
+      if (m.method === "Network.requestWillBeSent" && /^https?:/.test(m.params.request.url)) net.push(m.params.request.url); };
+    const send = (method, params = {}) => new Promise((res) => { const i = ++id; pending.set(i, res); ws.send(JSON.stringify({ id: i, method, params })); });
+    await send("Runtime.enable"); await send("Network.enable"); await send("Page.enable");
+    await send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 500 });
+    await send("Page.navigate", { url }); await new Promise((r) => setTimeout(r, 700));
+    const ev = async (expr) => { const r = await send("Runtime.evaluate", { expression: expr, returnByValue: true }); return r.result?.result?.value; };
+    await ev(`localStorage.clear();location.reload()`); await new Promise((r) => setTimeout(r, 500));
+    check(`${width} title`, await ev(`document.title.includes("Cotton BD")`));
+    check(`${width} 6 tabs`, await ev(`document.querySelectorAll("#tabs button").length===6`));
+    check(`${width} bangla visible`, await ev(`document.body.textContent.includes("তুলা")`));
+    check(`${width} 8 fact cards`, await ev(`document.querySelectorAll("#facts .card").length===8`));
+    check(`${width} disagreement flagged`, await ev(`document.getElementById("facts").textContent.includes("182 kg")&&document.getElementById("facts").textContent.includes("disagreement")`));
+    check(`${width} no overflow`, await ev(`document.documentElement.scrollWidth<=${width}+1`));
+    await ev(`document.querySelector('[data-tab="varieties"]').click()`);
+    check(`${width} varieties 10 cards`, await ev(`document.querySelectorAll("#varieties .card").length===10`));
+    await ev(`document.getElementById("varCat").value="bt";document.getElementById("varCat").dispatchEvent(new Event("change"))`);
+    check(`${width} varieties bt filter 2`, await ev(`document.querySelectorAll("#varieties .card").length===2`));
+    await ev(`document.querySelector("[data-fav]").click()`);
+    check(`${width} favourite persisted`, await ev(`JSON.parse(localStorage.getItem("cotton-bd-favs")).length===1`));
+    await ev(`document.getElementById("varCat").value="all";document.getElementById("varCat").dispatchEvent(new Event("change"));document.getElementById("varSearch").value="রূপালী";document.getElementById("varSearch").dispatchEvent(new Event("input"))`);
+    check(`${width} bangla search finds Rupali`, await ev(`document.querySelectorAll("#varieties .card").length===1`));
+    await ev(`document.getElementById("varSearch").value="zzzz";document.getElementById("varSearch").dispatchEvent(new Event("input"))`);
+    check(`${width} varieties search empty state`, await ev(`document.querySelectorAll("#varieties .card").length===0&&!document.getElementById("varEmpty").hidden`));
+    await ev(`document.querySelector('[data-tab="plan"]').click();document.getElementById("area").value="1";document.getElementById("unit").value="hectare";document.getElementById("crop").value="traditional";document.getElementById("got").value="38";document.getElementById("price").value="100000";document.getElementById("planForm").requestSubmit()`);
+    check(`${width} plan seed 2,000`, await ev(`document.getElementById("planOut").textContent.includes("2,000")`));
+    check(`${width} plan lint 760`, await ev(`document.getElementById("planOut").textContent.includes("760")`));
+    check(`${width} plan both bales`, await ev(`document.getElementById("planOut").textContent.includes("182")&&document.getElementById("planOut").textContent.includes("217.7")`));
+    check(`${width} plan value 200,000`, await ev(`document.getElementById("planOut").textContent.includes("200,000")`));
+    await ev(`document.getElementById("area").value="-1";document.getElementById("planForm").requestSubmit()`);
+    check(`${width} plan invalid`, await ev(`document.getElementById("planErr").textContent.length>0`));
+    await ev(`document.getElementById("demand").value="8.2";document.getElementById("home").value="153";document.getElementById("gapForm").requestSubmit()`);
+    check(`${width} gap share 1.87%`, await ev(`document.getElementById("gapOut").textContent.includes("1.87%")`));
+    check(`${width} gap import 8.047`, await ev(`document.getElementById("gapOut").textContent.includes("8.047")`));
+    await ev(`document.querySelector('[data-tab="quality"]').click()`);
+    check(`${width} quality 6 cards`, await ev(`document.querySelectorAll("#quality .card").length===6`));
+    await ev(`document.querySelector('[data-tab="log"]').click()`);
+    check(`${width} log empty`, await ev(`document.body.textContent.includes("No entries yet")`));
+    await ev(`document.getElementById("logDate").value="2026-12-20";document.getElementById("logKind").value="harvest";document.getElementById("logKg").value="250";document.getElementById("logForm").requestSubmit()`);
+    check(`${width} log persisted`, await ev(`JSON.parse(localStorage.getItem("cotton-bd-log")).length===1`));
+    await ev(`document.getElementById("logDate").value="2099-01-01";document.getElementById("logKg").value="1";document.getElementById("logForm").requestSubmit()`);
+    check(`${width} log future rejected`, await ev(`JSON.parse(localStorage.getItem("cotton-bd-log")).length===1&&document.getElementById("logErr").textContent.includes("future")`));
+    await ev(`document.getElementById("exportBtn").click()`);
+    check(`${width} export has app tag`, await ev(`document.getElementById("importText").value.includes("cotton-bd")`));
+    await ev(`document.getElementById("eraseBtn").click()`);
+    check(`${width} erase blocked without DELETE`, await ev(`JSON.parse(localStorage.getItem("cotton-bd-log")).length===1`));
+    await ev(`document.getElementById("eraseText").value="DELETE";document.getElementById("eraseBtn").click()`);
+    check(`${width} typed DELETE erases`, await ev(`localStorage.getItem("cotton-bd-log")===null`));
+    await ev(`document.querySelector('[data-tab="quiz"]').click();document.querySelector(".quizopt").click()`);
+    check(`${width} quiz answer marked`, await ev(`document.querySelector(".quizopt.right")!==null`));
+    await ev(`document.getElementById("langBtn").click()`);
+    check(`${width} bangla toggle`, await ev(`document.documentElement.lang==="bn"&&document.body.textContent.includes("কুইজ")`));
+    check(`${width} bangla digits in quiz`, await ev(`document.getElementById("quizBox").textContent.includes("১/৮")`));
+    check(`${width} no page errors ` + JSON.stringify(errors), errors.length === 0);
+    check(`${width} zero network`, net.length === 0);
+    ws.close();
+  } finally { chrome.kill(); }
+}
+console.log(`\n${pass}/${pass + fail} passed`); process.exit(fail ? 1 : 0);
